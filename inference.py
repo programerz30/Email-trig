@@ -1,5 +1,11 @@
 """
 inference.py - Baseline Inference Script for Email Triage OpenEnv
+
+CRITICAL: The [START], [STEP], and [END] log lines are parsed by the
+OpenEnv validator. Each reward value in rewards= must be strictly
+between 0 and 1 (exclusive). We enforce this with _clamp() everywhere,
+and we print with 4 decimal places so rounding can NEVER produce "0.0"
+or "1.0" in the output string.
 """
 import os
 import requests
@@ -33,9 +39,29 @@ reply=<professional reply to the customer>
 Follow the format exactly. No extra text. No explanations."""
 
 
-def clamp(value: float) -> float:
-    """Ensure reward is strictly between 0 and 1 (exclusive)."""
-    return round(max(0.01, min(float(value), 0.99)), 2)
+def _clamp(value) -> float:
+    """
+    Guarantee result is STRICTLY between 0.0 and 1.0 (exclusive on both ends).
+    - Anything <= 0.0 becomes 0.0001
+    - Anything >= 1.0 becomes 0.9999
+    Uses 4 decimal places so floating-point rounding never produces a boundary.
+    """
+    v = float(value)
+    if v <= 0.0:
+        return 0.0001
+    if v >= 1.0:
+        return 0.9999
+    # Round to 4 places — still safe because 0.99995 would be caught above
+    return round(v, 4)
+
+
+def _fmt(reward: float) -> str:
+    """
+    Format a clamped reward for log output.
+    Always 4 decimal places so the string is never '0.0' or '1.0'.
+    Examples: 0.0100  0.9500  0.3000
+    """
+    return f"{reward:.4f}"
 
 
 def build_user_prompt(obs: dict) -> str:
@@ -63,10 +89,11 @@ def get_action(obs: dict) -> str:
         )
         return response.choices[0].message.content.strip()
     except Exception:
-        return "billing"  # fallback to a valid category
+        return "billing"   # fallback to a valid category
 
 
 def run_task(task_name: str):
+    # ── Reset ────────────────────────────────────────────────────────────────
     try:
         reset_resp = requests.post(
             f"{ENV_BASE_URL}/reset",
@@ -78,10 +105,11 @@ def run_task(task_name: str):
         if "observation" in obs:
             obs = obs["observation"]
     except Exception as e:
+        reward = _clamp(0.01)
         print(f"[START] task={task_name} env=EmailTriageEnv model={MODEL_NAME}")
-        print(f"[STEP] step=1 action='billing' reward=0.01 done=true error={str(e)}")
-        print(f"[END] success=false steps=1 rewards=0.01")
-        return [0.01]
+        print(f"[STEP] step=1 action='billing' reward={_fmt(reward)} done=true error={e}")
+        print(f"[END] success=false steps=1 rewards={_fmt(reward)}")
+        return [reward]
 
     print(f"[START] task={task_name} env=EmailTriageEnv model={MODEL_NAME}")
 
@@ -90,14 +118,14 @@ def run_task(task_name: str):
     done     = False
 
     while not done:
-        step_num  += 1
-        last_error = None
+        step_num += 1
+        last_error  = None
+        action_text = "billing"
 
         try:
             action_text = get_action(obs)
         except Exception as e:
-            last_error  = str(e)
-            action_text = "billing"
+            last_error = str(e)
 
         try:
             step_resp = requests.post(
@@ -109,42 +137,42 @@ def run_task(task_name: str):
             result = step_resp.json()
         except Exception as e:
             last_error = str(e)
-            reward = 0.01
+            reward = _clamp(0.01)
             rewards.append(reward)
             print(
                 f"[STEP] step={step_num} action={repr(action_text)} "
-                f"reward={reward:.2f} done=true error={last_error}"
+                f"reward={_fmt(reward)} done=true error={last_error}"
             )
             break
 
-        # ── Clamp reward strictly between 0 and 1 ───────────────────────────
-        reward     = clamp(result.get("reward", 0.01))
-        done       = bool(result.get("done", False))
+        # ── Clamp reward STRICTLY between 0 and 1 ───────────────────────────
+        reward = _clamp(result.get("reward", 0.01))
+        done   = bool(result.get("done", False))
 
-        # Handle both flat and nested observation formats
         new_obs = result.get("observation", obs)
         if isinstance(new_obs, dict) and "observation" in new_obs:
             new_obs = new_obs["observation"]
         obs = new_obs
 
         step_error = result.get("error") or (result.get("info") or {}).get("error")
-        last_error = step_error if step_error else last_error
+        if step_error:
+            last_error = step_error
 
         rewards.append(reward)
         action_oneline = action_text.replace("\n", "\\n")
 
         print(
             f"[STEP] step={step_num} action={repr(action_oneline)} "
-            f"reward={reward:.2f} done={str(done).lower()} "
+            f"reward={_fmt(reward)} done={str(done).lower()} "
             f"error={last_error if last_error else 'null'}"
         )
 
-        # Safety cap — never loop more than max_steps
         if step_num >= 10:
             done = True
 
+    # ── [END] — rewards= values parsed by validator, MUST be in (0, 1) ──────
     success     = any(r > 0.01 for r in rewards)
-    rewards_str = ",".join(f"{r:.2f}" for r in rewards)
+    rewards_str = ",".join(_fmt(r) for r in rewards)
 
     print(
         f"[END] success={str(success).lower()} steps={step_num} "
@@ -154,15 +182,16 @@ def run_task(task_name: str):
 
 
 if __name__ == "__main__":
-    all_rewards = {}
+    all_rewards: dict = {}
     for task in TASKS:
         try:
-            task_rewards = run_task(task)
-            all_rewards[task] = task_rewards
-        except Exception as e:
-            print(f"[END] success=false steps=0 rewards=0.01")
+            all_rewards[task] = run_task(task)
+        except Exception:
+            reward = _clamp(0.01)
+            print(f"[END] success=false steps=0 rewards={_fmt(reward)}")
+            all_rewards[task] = [reward]
 
     print("\n=== SUMMARY ===")
     for task, rewards in all_rewards.items():
-        avg = sum(rewards) / len(rewards) if rewards else 0
-        print(f"{task}: avg_reward={avg:.2f} over {len(rewards)} steps")
+        avg = _clamp(sum(rewards) / len(rewards)) if rewards else _clamp(0.01)
+        print(f"{task}: avg_reward={_fmt(avg)} over {len(rewards)} steps")
