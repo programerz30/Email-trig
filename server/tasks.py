@@ -5,6 +5,25 @@
 
 from data import SAMPLE_EMAILS, VALID_CATEGORIES
 
+
+# ─────────────────────────────────────────────
+# SHARED CLAMP — used by every grader
+# ─────────────────────────────────────────────
+
+def _clamp(value) -> float:
+    """
+    Guarantee return value is STRICTLY between 0.0 and 1.0 (exclusive).
+    - <= 0.0  →  0.0001
+    - >= 1.0  →  0.9999
+    """
+    v = float(value)
+    if v <= 0.0:
+        return 0.0001
+    if v >= 1.0:
+        return 0.9999
+    return round(v, 4)
+
+
 # ─────────────────────────────────────────────
 # TASK DEFINITIONS
 # ─────────────────────────────────────────────
@@ -52,129 +71,123 @@ TASKS = {
 
 # ─────────────────────────────────────────────
 # GRADER FUNCTIONS
+# Every grader returns _clamp(score) so the
+# result is always strictly between 0 and 1.
+# Max achievable raw score per grader:
+#   task1 → 0.95   (never reaches 1.0)
+#   task2 → 0.45 + 0.45 = 0.90
+#   task3 → 0.28 + 0.28 + 0.10 + 0.28 = 0.94
 # ─────────────────────────────────────────────
 
 def grade_task1(action_text: str, email_id: str) -> float:
-    """
-    Easy grader: Did the agent correctly categorize the email?
-    Returns 0.99 for correct, 0.01 for wrong, 0.3 for valid but wrong category.
-    """
+    """Easy grader: correct category = 0.95, valid-but-wrong = 0.30, else 0.0001."""
     email_data = next((e for e in SAMPLE_EMAILS if e["id"] == email_id), None)
     if not email_data:
-        return 0.01  # FIX: was 0.0, must be strictly > 0
+        return _clamp(0.0)
 
     action_lower = action_text.strip().lower()
-    correct = email_data["correct_category"]
+    correct      = email_data["correct_category"]
 
-    # Exact match = full score
     if correct in action_lower:
-        return 0.99
+        return _clamp(0.95)           # exact match — high score, NOT 1.0
 
-    # Agent gave a valid category but wrong one = partial credit
     for cat in VALID_CATEGORIES:
         if cat in action_lower:
-            return 0.3
+            return _clamp(0.30)       # valid category but wrong one
 
-    # No valid category found
-    return 0.01
+    return _clamp(0.0)                # no valid category found → 0.0001
 
 
 def grade_task2(action_text: str, email_id: str) -> float:
-    """
-    Medium grader: Did the agent correctly categorize AND prioritize?
-    Returns score from 0.0 to 1.0 based on partial credit.
-    """
+    """Medium grader: category (0.45) + priority (0.45) = max 0.90."""
     email_data = next((e for e in SAMPLE_EMAILS if e["id"] == email_id), None)
     if not email_data:
-        return 0.01
+        return _clamp(0.0)
 
-    score = 0.0  # FIX: was missing
-    action_lower = action_text.strip().lower()  # FIX: was missing
-    correct_cat = email_data["correct_category"]
+    score        = 0.0
+    action_lower = action_text.strip().lower()
+    correct_cat  = email_data["correct_category"]
 
+    # Category (max 0.45)
     if correct_cat in action_lower:
-        score += 0.5
+        score += 0.45
     else:
-        # Valid but wrong category = small credit
         for cat in VALID_CATEGORIES:
             if cat in action_lower:
-                score += 0.1
+                score += 0.10
                 break
 
-    # Check priority (worth 0.5)
+    # Priority (max 0.45)
+    import re
     correct_priority = email_data["correct_priority"]
     try:
-        import re
-        priority_match = re.search(r'priority[=:\s]+(\d)', action_lower)
-        if priority_match:
-            given_priority = int(priority_match.group(1))
-            if given_priority == correct_priority:
-                score += 0.5  # Exact match
-            elif abs(given_priority - correct_priority) == 1:
-                score += 0.3  # Off by one
-            elif abs(given_priority - correct_priority) == 2:
-                score += 0.1  # Off by two
+        m = re.search(r'priority[=:\s]+(\d)', action_lower)
+        if m:
+            given = int(m.group(1))
+            diff  = abs(given - correct_priority)
+            if diff == 0:
+                score += 0.45
+            elif diff == 1:
+                score += 0.25
+            elif diff == 2:
+                score += 0.10
     except Exception:
         pass
 
-    return round(max(0.01, min(score, 0.99)), 2)
+    return _clamp(score)
 
 
 def grade_task3(action_text: str, email_id: str) -> float:
-    """
-    Hard grader: Category + Priority + Quality Reply.
-    Returns score from 0.0 to 1.0.
-    """
+    """Hard grader: category (0.28) + priority (0.28) + reply (0.38) = max 0.94."""
     email_data = next((e for e in SAMPLE_EMAILS if e["id"] == email_id), None)
     if not email_data:
-        return 0.01
+        return _clamp(0.0)
 
-    score = 0.0  # FIX: was missing
-    action_lower = action_text.strip().lower()  # FIX: was missing
-    correct_cat = email_data["correct_category"]
+    import re
+    score        = 0.0
+    action_lower = action_text.strip().lower()
+    correct_cat  = email_data["correct_category"]
 
+    # Category (max 0.28)
     if correct_cat in action_lower:
-        score += 0.3
+        score += 0.28
     else:
         for cat in VALID_CATEGORIES:
             if cat in action_lower:
-                score += 0.1
+                score += 0.08
                 break
 
-    # Priority check (worth 0.3)
-    import re
+    # Priority (max 0.28)
     correct_priority = email_data["correct_priority"]
-    priority_match = re.search(r'priority[=:\s]+(\d)', action_lower)
-    if priority_match:
-        given_priority = int(priority_match.group(1))
-        if given_priority == correct_priority:
-            score += 0.3
-        elif abs(given_priority - correct_priority) == 1:
-            score += 0.2
-        elif abs(given_priority - correct_priority) == 2:
-            score += 0.1
+    m = re.search(r'priority[=:\s]+(\d)', action_lower)
+    if m:
+        given = int(m.group(1))
+        diff  = abs(given - correct_priority)
+        if diff == 0:
+            score += 0.28
+        elif diff == 1:
+            score += 0.18
+        elif diff == 2:
+            score += 0.08
 
-    # Reply quality check (worth 0.4)
-    reply_match = re.search(r'reply[=:\s]+(.+)', action_lower, re.DOTALL)
-    if reply_match:
-        reply_text = reply_match.group(1)
-        if len(reply_text.split()) >= 10:  # Reply has at least 10 words
-            score += 0.1
+    # Reply quality (max 0.38 = 0.10 length + 0.28 keywords)
+    reply_m = re.search(r'reply[=:\s]+(.+)', action_lower, re.DOTALL)
+    if reply_m:
+        reply_text = reply_m.group(1)
+        if len(reply_text.split()) >= 10:
+            score += 0.10
+        keywords       = email_data.get("correct_reply_keywords", [])
+        matched        = sum(1 for kw in keywords if kw in reply_text)
+        keyword_score  = (matched / max(len(keywords), 1)) * 0.28
+        score         += keyword_score
 
-            # Check for correct keywords
-            keywords = email_data.get("correct_reply_keywords", [])
-            matched_keywords = sum(1 for kw in keywords if kw in reply_text)
-            keyword_score = (matched_keywords / max(len(keywords), 1)) * 0.3
-            score += keyword_score
-
-    return round(max(0.01, min(score, 0.99)), 2)
+    return _clamp(score)
 
 
 def get_grader(task_name: str):
     """Returns the correct grader function for a task."""
-    graders = {
-        "task1_categorize": grade_task1,
-        "task2_prioritize": grade_task2,
+    return {
+        "task1_categorize":  grade_task1,
+        "task2_prioritize":  grade_task2,
         "task3_full_triage": grade_task3,
-    }
-    return graders.get(task_name)
+    }.get(task_name)
